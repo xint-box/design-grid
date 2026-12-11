@@ -1,0 +1,536 @@
+<!--
+  MERGEABLE TILE GRID — for Google Sites embed
+  =============================================
+  HOW TO USE ON GOOGLE SITES:
+  1. Edit your Google Site page.
+  2. Insert > Embed > Embed code.
+  3. Paste this ENTIRE file's contents into that box.
+  4. Click the embedded box once, drag its corner/edge handles to stretch it
+     across the page (Google Sites controls the outer box size — this code
+     fills whatever box you give it, but can't resize that box for you).
+
+  HOW THE INTERACTION WORKS:
+  - Click and DRAG across two or more squares -> they JOIN into one tile
+    (sized to the rectangle you dragged across).
+  - Double-click (click twice quickly) and DRAG across square(s) -> whichever
+    tile(s) you dragged across SPLIT back into separate 1x1 squares.
+  - The canvas is always a fixed 3x3 layout — nothing ever adds new rows
+    or columns, tiles just join or split within that fixed 3x3 space.
+
+  HOW TO CUSTOMIZE:
+  - Colors, tile size, gap, and corner rounding are CSS variables up top.
+  - To change the grid size from 3x3, edit ROWS and COLS in the script.
+-->
+
+<div class="board-wrap">
+  <div class="board-frame">
+    <!-- gooey/liquid-metal filter: blurs then sharpens alpha so nearby
+         shapes visually fuse with a smooth connecting neck, like mercury
+         joining. x/y/width/height are widened so the blur isn't clipped,
+         and color-interpolation-filters is set to sRGB — without that,
+         this effect renders washed-out/invisible in most browsers. -->
+    <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+      <filter id="goo" x="-60%" y="-60%" width="220%" height="220%" color-interpolation-filters="sRGB">
+        <feGaussianBlur in="SourceGraphic" stdDeviation="10" result="blur"/>
+        <feColorMatrix in="blur" mode="matrix"
+          values="1 0 0 0 0
+                   0 1 0 0 0
+                   0 0 1 0 0
+                   0 0 0 24 -10" result="goo"/>
+        <feComposite in="SourceGraphic" in2="goo" operator="atop"/>
+      </filter>
+    </svg>
+    <div id="grid-lines" class="grid-lines"></div>
+    <div id="liquid-stage" class="liquid-stage">
+      <div id="board" class="board"></div>
+      <div id="ghost-layer" class="ghost-layer"></div>
+    </div>
+  </div>
+</div>
+
+<style>
+  :root{
+    --bg:      #FFFFFF;   /* page background */
+    --tile:    #262626;   /* tile fill color */
+    --radius:  30px;      /* fallback value — actual value is measured and set by JS below */
+    --unit:    200px;     /* base tile size */
+    --gap:     52px;      /* space between tiles */
+    --line:    #E23B3B;   /* red grid line color */
+    --line-w:  2px;       /* red grid line thickness */
+  }
+
+  html,body{
+    margin:0;
+    width:100%;
+    min-height:100%;
+    background:var(--bg);
+    font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif;
+  }
+
+  .board-wrap{
+    display:flex;
+    align-items:center;
+    justify-content:center;
+    width:100%;
+    padding:16px;
+    box-sizing:border-box;
+    /* no forced min-height and no overflow:auto here — those were
+       creating a second, nested scrollbar (a visibly "framed" box)
+       whenever the content's natural height didn't exactly match
+       whatever box Google Sites assigned the embed. Sizing to just
+       what the grid needs lets it sit flush on the page instead.
+       Padding kept small/uniform so the total content height stays
+       as short as possible — the shorter it is, the less likely it
+       is to exceed whatever height the embed box is currently set
+       to in the Sites editor (see note below). */
+  }
+  .board-wrap > *{ min-width:0; } /* prevents flex items from refusing to shrink */
+
+  @media (max-width: 480px){
+    .board-wrap{ padding: 10px; }
+  }
+
+  .board{
+    display:grid;
+    /* fixed 3x3 canvas — never adds rows or columns.
+       Column/row/gap sizes below are set live by JS (updateScale) so the
+       gap always shrinks in the same proportion as the tiles — no more
+       fixed-size gap dominating shrunk tiles on narrow screens. */
+    grid-template-columns: repeat(3, var(--unit));
+    grid-template-rows: repeat(3, var(--unit));
+    gap: var(--gap);
+    padding: var(--gap); /* outer margin band, same width as the gaps between tiles */
+    box-sizing: border-box;
+    position:relative;
+    z-index:1; /* tiles sit above the grid-line layer */
+  }
+
+  .board-frame{
+    position:relative;
+    display:flex;
+    margin: 0 auto;
+  }
+
+  /* red guide grid — fixed to the underlying 3x3 structure, stays in place
+     no matter how tiles are merged or split (matches the reference image) */
+  .grid-lines{
+    position:absolute;
+    inset:0;
+    z-index:0;
+    pointer-events:none;
+  }
+  .grid-lines .line-v{
+    position:absolute;
+    top:0; bottom:0;
+    width: var(--line-w);
+    background: var(--line);
+    transform: translateX(-50%);
+  }
+  .grid-lines .line-h{
+    position:absolute;
+    left:0; right:0;
+    height: var(--line-w);
+    background: var(--line);
+    transform: translateY(-50%);
+  }
+
+  .tile{
+    border-radius: var(--radius);
+    background: var(--tile);
+    cursor:pointer;
+    -webkit-user-select:none;
+    user-select:none;
+    touch-action:none;
+    box-sizing:border-box;
+    transition: box-shadow .12s ease;
+  }
+
+  /* visual feedback while a square is being dragged over */
+  .tile.selecting{
+    box-shadow: inset 0 0 0 6px rgba(255,255,255,.55);
+  }
+
+  /* --- liquid-metal merge/split animation --- */
+
+  .liquid-stage{
+    position:relative; /* sized to #board, same as before — board-frame still fits it */
+  }
+
+  /* while a merge/split is animating, the goo filter fuses/separates the
+     old and new tiles into a liquid-looking blob with a connecting neck.
+     Corner rounding on the tiles themselves is NEVER changed by this —
+     they stay rounded squares the whole time; the filter alone creates
+     the organic connecting look between two nearby squircle shapes. */
+  .liquid-stage.merging{
+    filter: url(#goo);
+  }
+
+  .ghost-layer{
+    position:absolute;
+    inset:0;
+    z-index:2; /* above the real tiles while old pieces dissolve/travel */
+    pointer-events:none;
+  }
+  .ghost-tile{
+    position:absolute;
+    background: var(--tile);
+    border-radius: var(--radius); /* same rounding as a real tile — never a circle */
+  }
+
+  /* quick "settle" wobble once a tile finishes growing/moving into place */
+  @keyframes tileWobble{
+    0%   { transform: scale(1, 1); }
+    25%  { transform: scale(1.06, 0.94); }
+    50%  { transform: scale(0.97, 1.04); }
+    75%  { transform: scale(1.015, 0.99); }
+    100% { transform: scale(1, 1); }
+  }
+  .tile.wobble{
+    animation: tileWobble 260ms ease-out;
+  }
+</style>
+
+<script>
+(function(){
+  const ROWS = 3;
+  const COLS = 3;
+  const DOUBLE_MS = 350; // max gap between clicks to count as a "double-click drag"
+  const UNIT = 200; // must match --unit
+  const GAP  = 52;  // must match --gap
+
+  const board = document.getElementById('board');
+  const gridLines = document.getElementById('grid-lines');
+
+  // draws the fixed red guide grid — margin, tile, gap, tile, gap, tile, margin —
+  // as percentages of the total board size, so lines line up exactly with the
+  // real tile edges AND the outer margin band (and stay aligned if the board
+  // scales down on a narrow screen).
+  function drawGridLines(count, unit, gap){
+    const positions = [0];
+    let cum = 0;
+    cum += gap; positions.push(cum); // end of outer margin / start of first tile
+    for(let i=0; i<count; i++){
+      cum += unit;
+      positions.push(cum);
+      if(i < count - 1){
+        cum += gap;
+        positions.push(cum);
+      }
+    }
+    cum += gap; positions.push(cum); // start of outer margin on the far side
+    const total = positions[positions.length - 1];
+    return positions.map(p => (p / total) * 100); // -> array of percentages
+  }
+
+  function renderGridLines(){
+    gridLines.innerHTML = '';
+    // drop the outermost line on each end — keep the margin band,
+    // just don't draw its outer boundary line
+    const colPct = drawGridLines(COLS, UNIT, GAP).slice(1, -1);
+    const rowPct = drawGridLines(ROWS, UNIT, GAP).slice(1, -1);
+
+    colPct.forEach(pct=>{
+      const line = document.createElement('div');
+      line.className = 'line-v';
+      line.style.left = pct + '%';
+      gridLines.appendChild(line);
+    });
+    rowPct.forEach(pct=>{
+      const line = document.createElement('div');
+      line.className = 'line-h';
+      line.style.top = pct + '%';
+      gridLines.appendChild(line);
+    });
+  }
+
+  // each group = one visible tile. r/c = top-left slot (0-indexed).
+  // rs/cs = how many rows/columns it spans.
+  let groups = [];
+
+  function initGroups(){
+    groups = [];
+    for(let r=0; r<ROWS; r++){
+      for(let c=0; c<COLS; c++){
+        groups.push({ r, c, rs:1, cs:1 });
+      }
+    }
+  }
+
+  function render(){
+    board.innerHTML = '';
+    groups.forEach((g, i)=>{
+      const el = document.createElement('div');
+      el.className = 'tile';
+      el.style.gridRow    = (g.r + 1) + ' / span ' + g.rs;
+      el.style.gridColumn = (g.c + 1) + ' / span ' + g.cs;
+      el.dataset.idx = i;
+      el.dataset.r = g.r;
+      el.dataset.c = g.c;
+      el.addEventListener('pointerdown', onDown);
+      board.appendChild(el);
+    });
+  }
+
+  // ---- liquid-metal merge/split animation ----
+
+  const liquidStage = document.getElementById('liquid-stage');
+  const ghostLayer  = document.getElementById('ghost-layer');
+  const ANIM_MS = 460;
+
+  function rectRelativeToBoard(el){
+    const b = board.getBoundingClientRect();
+    const r = el.getBoundingClientRect();
+    return { left: r.left - b.left, top: r.top - b.top, width: r.width, height: r.height };
+  }
+
+  function spawnGhost(rect){
+    const g = document.createElement('div');
+    g.className = 'ghost-tile';
+    g.style.left   = rect.left   + 'px';
+    g.style.top    = rect.top    + 'px';
+    g.style.width  = rect.width  + 'px';
+    g.style.height = rect.height + 'px';
+    ghostLayer.appendChild(g);
+    return g;
+  }
+
+  function settleWobble(el){
+    el.classList.add('wobble');
+    el.addEventListener('animationend', ()=> el.classList.remove('wobble'), { once:true });
+  }
+
+  // Moves `el` (already at its real final position/size) so it visually
+  // travels from `fromRect` to where it actually is — real translate+scale
+  // motion (not just an in-place pop), so a shrinking ghost and a growing
+  // tile actually pass near/through each other in space, which is what
+  // gives the goo filter something to visually connect.
+  function flipMove(el, fromRect, onDone){
+    const toRect = rectRelativeToBoard(el);
+    const dx = fromRect.left - toRect.left;
+    const dy = fromRect.top  - toRect.top;
+    const sx = Math.max(0.05, fromRect.width  / toRect.width);
+    const sy = Math.max(0.05, fromRect.height / toRect.height);
+
+    el.style.transformOrigin = 'top left';
+    el.style.transition = 'none';
+    el.style.transform = 'translate(' + dx + 'px,' + dy + 'px) scale(' + sx + ',' + sy + ')';
+    el.getBoundingClientRect(); // force layout flush so the "from" state actually paints
+
+    requestAnimationFrame(()=>{
+      requestAnimationFrame(()=>{ // double rAF: guarantees the browser painted the "from" state first
+        el.style.transition = 'transform ' + ANIM_MS + 'ms cubic-bezier(.3,.9,.4,1)';
+        el.style.transform = 'translate(0,0) scale(1,1)';
+      });
+    });
+
+    let done = false;
+    function finish(){
+      if(done) return;
+      done = true;
+      el.style.transition = '';
+      el.style.transform = '';
+      if(onDone) onDone();
+    }
+    el.addEventListener('transitionend', function te(e){
+      if(e.propertyName !== 'transform') return;
+      el.removeEventListener('transitionend', te);
+      finish();
+    });
+    setTimeout(finish, ANIM_MS + 120); // safety net in case transitionend never fires
+  }
+
+  function runTransition(mode, touchedInfo){
+    liquidStage.classList.add('merging');
+
+    if(mode === 'merge'){
+      const newEl = board.lastElementChild; // merge always appends the new group last
+      const newTargetRect = newEl ? rectRelativeToBoard(newEl) : null;
+      const cx = newTargetRect ? newTargetRect.left + newTargetRect.width  / 2 : 0;
+      const cy = newTargetRect ? newTargetRect.top  + newTargetRect.height / 2 : 0;
+
+      // each absorbed tile travels from where it was toward the new
+      // tile's center while shrinking away and fading — a ghost clone
+      // does this (the real old tile is already gone from the DOM)
+      touchedInfo.forEach(info=>{
+        const ghost = spawnGhost(info.rect);
+        const toStub = {
+          left: cx - info.rect.width * 0.1,
+          top:  cy - info.rect.height * 0.1,
+          width:  info.rect.width  * 0.2,
+          height: info.rect.height * 0.2
+        };
+        // animate the ghost itself via the same flip technique, in reverse:
+        // set it at its own rect (already is), then transition toward the stub
+        requestAnimationFrame(()=>{
+          requestAnimationFrame(()=>{
+            ghost.style.transition = 'left ' + ANIM_MS + 'ms ease-in, top ' + ANIM_MS + 'ms ease-in, width ' + ANIM_MS + 'ms ease-in, height ' + ANIM_MS + 'ms ease-in, opacity ' + ANIM_MS + 'ms ease-in';
+            ghost.style.left   = toStub.left   + 'px';
+            ghost.style.top    = toStub.top    + 'px';
+            ghost.style.width  = toStub.width  + 'px';
+            ghost.style.height = toStub.height + 'px';
+            ghost.style.opacity = '0';
+          });
+        });
+        setTimeout(()=> ghost.remove(), ANIM_MS + 60);
+      });
+
+      // the new tile grows in from a small stub near its own center,
+      // traveling outward to meet/absorb the incoming ghosts
+      if(newEl){
+        const stub = {
+          left:   newTargetRect.left + newTargetRect.width  * 0.4,
+          top:    newTargetRect.top  + newTargetRect.height * 0.4,
+          width:  newTargetRect.width  * 0.2,
+          height: newTargetRect.height * 0.2
+        };
+        flipMove(newEl, stub, ()=> settleWobble(newEl));
+      }
+
+    } else { // split
+      // each new 1x1 tile travels outward from the old (now-dissolved)
+      // tile's rect to its own true position — real motion, so pieces
+      // visibly separate rather than just popping into place
+      touchedInfo.forEach(info=>{
+        for(let rr = info.r; rr < info.r + info.rs; rr++){
+          for(let cc = info.c; cc < info.c + info.cs; cc++){
+            const el = board.querySelector('.tile[data-r="' + rr + '"][data-c="' + cc + '"]');
+            if(el) flipMove(el, info.rect, ()=> settleWobble(el));
+          }
+        }
+      });
+    }
+
+    setTimeout(()=> liquidStage.classList.remove('merging'), ANIM_MS + 140);
+  }
+
+  // ONE scale factor drives tile size, gap, and corner radius together, so
+  // the gap always shrinks in the same proportion as the tiles — this is
+  // what keeps the squares "filling the space" at any screen size instead
+  // of a fixed-size gap dominating once tiles get small.
+  const DESIGN_UNIT   = 200; // design-time tile size (px)
+  const DESIGN_GAP    = 52;  // design-time gap (px)
+  const DESIGN_RADIUS = 30;  // design-time corner radius (px)
+  const DESIGN_TOTAL  = 3 * DESIGN_UNIT + 4 * DESIGN_GAP; // full board width at 1:1 scale
+
+  function updateScale(){
+    const wrap = board.parentElement.parentElement; // .board-wrap
+    const cs = window.getComputedStyle(wrap);
+    const padX = parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight);
+    const available = (wrap.clientWidth - padX) || document.documentElement.clientWidth;
+    const scale = Math.min(1, available / DESIGN_TOTAL);
+    const root = document.documentElement.style;
+    root.setProperty('--unit',   (DESIGN_UNIT   * scale) + 'px');
+    root.setProperty('--gap',    (DESIGN_GAP    * scale) + 'px');
+    root.setProperty('--radius', (DESIGN_RADIUS * scale) + 'px');
+  }
+
+  let resizeTimer = null;
+  window.addEventListener('resize', ()=>{
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(updateScale, 100);
+  });
+
+  let dragging   = false;
+  let mode       = 'merge'; // 'merge' or 'split', decided when the drag starts
+  let touched    = new Set();
+  let lastDownAt = 0;
+
+  function addTouched(tileEl){
+    if(!tileEl || !tileEl.classList.contains('tile')) return;
+    tileEl.classList.add('selecting');
+    touched.add(parseInt(tileEl.dataset.idx, 10));
+  }
+
+  function onDown(e){
+    e.preventDefault();
+    const now = performance.now();
+    mode = (now - lastDownAt < DOUBLE_MS) ? 'split' : 'merge';
+    lastDownAt = now;
+
+    dragging = true;
+    touched = new Set();
+    addTouched(e.currentTarget);
+
+    document.addEventListener('pointermove', onMove);
+    document.addEventListener('pointerup', onUp, { once: true });
+  }
+
+  function onMove(e){
+    if(!dragging) return;
+    const el = document.elementFromPoint(e.clientX, e.clientY);
+    const tileEl = el && el.closest ? el.closest('.tile') : null;
+    if(tileEl) addTouched(tileEl);
+  }
+
+  function onUp(){
+    dragging = false;
+    document.removeEventListener('pointermove', onMove);
+    board.querySelectorAll('.tile.selecting').forEach(t => t.classList.remove('selecting'));
+
+    if(touched.size === 0) return;
+
+    // Skip everything (including the animation) when this action wouldn't
+    // actually change anything — e.g. a plain single click/tap just
+    // "merges" one tile with itself. Without this guard, that still
+    // played the full grow animation, which temporarily shrinks the
+    // tile's clickable area down toward its center while it animates —
+    // so a fast second click (finishing a double-click) could land
+    // outside the tile if it wasn't dead-center. Skipping the no-op
+    // keeps the tile's full hit area available immediately.
+    const touchedGroups = Array.from(touched).map(i => groups[i]);
+    const isNoOp =
+      (mode === 'merge' && touched.size === 1) ||
+      (mode === 'split' && touchedGroups.every(g => g.rs === 1 && g.cs === 1));
+    if(isNoOp) return;
+
+    // capture each touched tile's current on-screen rect BEFORE mutating
+    // `groups` — the liquid animation needs these as its "from" positions.
+    const touchedInfo = Array.from(touched).map(i=>{
+      const g = groups[i];
+      const el = board.querySelector('.tile[data-idx="' + i + '"]');
+      return { r: g.r, c: g.c, rs: g.rs, cs: g.cs, rect: rectRelativeToBoard(el) };
+    });
+
+    if(mode === 'split'){
+      const toDissolve = Array.from(touched).map(i => groups[i]);
+      let newGroups = groups.filter((g, i) => !touched.has(i));
+      toDissolve.forEach(g=>{
+        for(let rr = g.r; rr < g.r + g.rs; rr++){
+          for(let cc = g.c; cc < g.c + g.cs; cc++){
+            newGroups.push({ r: rr, c: cc, rs: 1, cs: 1 });
+          }
+        }
+      });
+      groups = newGroups;
+
+    } else { // merge
+      let rMin = Infinity, rMax = -Infinity, cMin = Infinity, cMax = -Infinity;
+      touched.forEach(i=>{
+        const g = groups[i];
+        rMin = Math.min(rMin, g.r);
+        rMax = Math.max(rMax, g.r + g.rs - 1);
+        cMin = Math.min(cMin, g.c);
+        cMax = Math.max(cMax, g.c + g.cs - 1);
+      });
+      const overlaps = (g) => !(g.c + g.cs - 1 < cMin || g.c > cMax || g.r + g.rs - 1 < rMin || g.r > rMax);
+      let newGroups = groups.filter(g => !overlaps(g));
+      newGroups.push({ r: rMin, c: cMin, rs: rMax - rMin + 1, cs: cMax - cMin + 1 });
+      groups = newGroups;
+    }
+
+    render();
+    runTransition(mode, touchedInfo);
+  }
+
+  initGroups();
+  updateScale();
+  render();
+  renderGridLines();
+
+  // extra safety net for embeds where the iframe resizes without firing
+  // a normal window 'resize' event
+  if(window.ResizeObserver){
+    new ResizeObserver(()=> updateScale()).observe(document.body);
+  }
+})();
+</script>
