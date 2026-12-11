@@ -14,15 +14,15 @@
     (sized to the rectangle you dragged across).
   - Double-click (click twice quickly) and DRAG across square(s) -> whichever
     tile(s) you dragged across SPLIT back into separate 1x1 squares.
-  - The canvas is always a fixed 8x8 layout (64 squares) — nothing ever adds new rows
-    or columns, tiles just join or split within that fixed 8x8 space.
+  - The canvas is always a fixed 16x16 layout (256 squares) — nothing ever adds new rows
+    or columns, tiles just join or split within that fixed 16x16 space.
   - The whole grid is 808 x 808 px on a big screen (same overall size as
     the 3x3 version) and scales down on smaller screens.
 
   HOW TO CUSTOMIZE:
   - Colors, tile size, gap, and corner rounding are CSS variables up top.
   - To change the grid size, edit ROWS and COLS in the script (and the
-    repeat(8, ...) numbers in the .board CSS rule).
+    repeat(16, ...) numbers in the .board CSS rule).
 -->
 
 <div class="board-wrap">
@@ -34,7 +34,7 @@
          this effect renders washed-out/invisible in most browsers. -->
     <svg width="0" height="0" style="position:absolute" aria-hidden="true">
       <filter id="goo" x="-60%" y="-60%" width="220%" height="220%" color-interpolation-filters="sRGB">
-        <feGaussianBlur in="SourceGraphic" stdDeviation="4" result="blur"/>
+        <feGaussianBlur in="SourceGraphic" stdDeviation="2.5" result="blur"/>
         <feColorMatrix in="blur" mode="matrix"
           values="1 0 0 0 0
                    0 1 0 0 0
@@ -56,11 +56,11 @@
     --bg:      #FFFFFF;   /* page background */
     --tile:    #262626;   /* SELECTED / merged tile color (dark gray) */
     --tile-idle: #6B6B6B; /* resting square color (light gray) */
-    --radius:  12px;      /* fallback value — actual value is set by JS below */
-    --unit:    78.5px;     /* base tile size (set by JS) */
-    --gap:     20px;      /* space between tiles (set by JS) */
+    --radius:  6px;       /* fallback value — actual value is set by JS below */
+    --unit:    39.9px;     /* base tile size (set by JS) */
+    --gap:     10px;      /* space between tiles (set by JS) */
     --line:    #E23B3B;   /* red grid line color */
-    --line-w:  2px;       /* red grid line thickness (scaled by JS) */
+    --line-w:  1px;        /* red grid line thickness (scaled by JS) */
   }
 
   html,body{
@@ -96,12 +96,12 @@
 
   .board{
     display:grid;
-    /* fixed 8x8 canvas — never adds rows or columns.
+    /* fixed 16x16 canvas — never adds rows or columns.
        Column/row/gap sizes below are set live by JS (updateScale) so the
        gap always shrinks in the same proportion as the tiles — no more
        fixed-size gap dominating shrunk tiles on narrow screens. */
-    grid-template-columns: repeat(8, var(--unit));
-    grid-template-rows: repeat(8, var(--unit));
+    grid-template-columns: repeat(16, var(--unit));
+    grid-template-rows: repeat(16, var(--unit));
     gap: var(--gap);
     padding: var(--gap); /* outer margin band, same width as the gaps between tiles */
     box-sizing: border-box;
@@ -202,12 +202,12 @@
 
 <script>
 (function(){
-  const ROWS = 8;
-  const COLS = 8;
+  const ROWS = 16;
+  const COLS = 16;
   const DOUBLE_MS = 350; // max gap between clicks to count as a "double-click drag"
   const DESIGN_TOTAL = 808;  // full board width/height at 1:1 scale (px)
-  const GAP  = 20;           // gap and outer margin at 1:1 scale (px)
-  const UNIT = (DESIGN_TOTAL - (COLS + 1) * GAP) / COLS; // ~78.5px per tile
+  const GAP  = 10;           // gap and outer margin at 1:1 scale (px)
+  const UNIT = (DESIGN_TOTAL - (COLS + 1) * GAP) / COLS; // ~39.9px per tile
   const MAX_ANIM_TILES = 150; // bigger changes skip the liquid animation (keeps it fast)
 
   const board = document.getElementById('board');
@@ -433,8 +433,8 @@
   // of a fixed-size gap dominating once tiles get small.
   const DESIGN_UNIT   = UNIT; // design-time tile size (px)
   const DESIGN_GAP    = GAP;  // design-time gap (px)
-  const DESIGN_RADIUS = 12;  // design-time corner radius (px)
-  const DESIGN_LINE   = 2;   // design-time red line thickness (px)
+  const DESIGN_RADIUS = 6;  // design-time corner radius (px)
+  const DESIGN_LINE   = 1;     // design-time red line thickness (px)
 
   function updateScale(){
     const wrap = board.parentElement.parentElement; // .board-wrap
