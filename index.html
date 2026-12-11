@@ -14,12 +14,15 @@
     (sized to the rectangle you dragged across).
   - Double-click (click twice quickly) and DRAG across square(s) -> whichever
     tile(s) you dragged across SPLIT back into separate 1x1 squares.
-  - The canvas is always a fixed 3x3 layout — nothing ever adds new rows
-    or columns, tiles just join or split within that fixed 3x3 space.
+  - The canvas is always a fixed 8x8 layout (64 squares) — nothing ever adds new rows
+    or columns, tiles just join or split within that fixed 8x8 space.
+  - The whole grid is 808 x 808 px on a big screen (same overall size as
+    the 3x3 version) and scales down on smaller screens.
 
   HOW TO CUSTOMIZE:
   - Colors, tile size, gap, and corner rounding are CSS variables up top.
-  - To change the grid size from 3x3, edit ROWS and COLS in the script.
+  - To change the grid size, edit ROWS and COLS in the script (and the
+    repeat(8, ...) numbers in the .board CSS rule).
 -->
 
 <div class="board-wrap">
@@ -31,7 +34,7 @@
          this effect renders washed-out/invisible in most browsers. -->
     <svg width="0" height="0" style="position:absolute" aria-hidden="true">
       <filter id="goo" x="-60%" y="-60%" width="220%" height="220%" color-interpolation-filters="sRGB">
-        <feGaussianBlur in="SourceGraphic" stdDeviation="10" result="blur"/>
+        <feGaussianBlur in="SourceGraphic" stdDeviation="4" result="blur"/>
         <feColorMatrix in="blur" mode="matrix"
           values="1 0 0 0 0
                    0 1 0 0 0
@@ -51,12 +54,13 @@
 <style>
   :root{
     --bg:      #FFFFFF;   /* page background */
-    --tile:    #262626;   /* tile fill color */
-    --radius:  30px;      /* fallback value — actual value is measured and set by JS below */
-    --unit:    200px;     /* base tile size */
-    --gap:     52px;      /* space between tiles */
+    --tile:    #262626;   /* SELECTED / merged tile color (dark gray) */
+    --tile-idle: #6B6B6B; /* resting square color (light gray) */
+    --radius:  12px;      /* fallback value — actual value is set by JS below */
+    --unit:    78.5px;     /* base tile size (set by JS) */
+    --gap:     20px;      /* space between tiles (set by JS) */
     --line:    #E23B3B;   /* red grid line color */
-    --line-w:  2px;       /* red grid line thickness */
+    --line-w:  2px;       /* red grid line thickness (scaled by JS) */
   }
 
   html,body{
@@ -92,12 +96,12 @@
 
   .board{
     display:grid;
-    /* fixed 3x3 canvas — never adds rows or columns.
+    /* fixed 8x8 canvas — never adds rows or columns.
        Column/row/gap sizes below are set live by JS (updateScale) so the
        gap always shrinks in the same proportion as the tiles — no more
        fixed-size gap dominating shrunk tiles on narrow screens. */
-    grid-template-columns: repeat(3, var(--unit));
-    grid-template-rows: repeat(3, var(--unit));
+    grid-template-columns: repeat(8, var(--unit));
+    grid-template-rows: repeat(8, var(--unit));
     gap: var(--gap);
     padding: var(--gap); /* outer margin band, same width as the gaps between tiles */
     box-sizing: border-box;
@@ -136,18 +140,19 @@
 
   .tile{
     border-radius: var(--radius);
-    background: var(--tile);
+    background: var(--tile-idle);
     cursor:pointer;
     -webkit-user-select:none;
     user-select:none;
     touch-action:none;
     box-sizing:border-box;
-    transition: box-shadow .12s ease;
+    transition: background-color .15s ease;
   }
 
   /* visual feedback while a square is being dragged over */
-  .tile.selecting{
-    box-shadow: inset 0 0 0 6px rgba(255,255,255,.55);
+  .tile.selecting,
+  .tile.merged{
+    background: var(--tile);
   }
 
   /* --- liquid-metal merge/split animation --- */
@@ -161,6 +166,9 @@
      Corner rounding on the tiles themselves is NEVER changed by this —
      they stay rounded squares the whole time; the filter alone creates
      the organic connecting look between two nearby squircle shapes. */
+  /* With 4096 tiny tiles, filtering the WHOLE board would blob every tile
+     into a circle for a moment — so the goo is applied only to the ghost
+     layer (the pieces that melt into / out of the changing tile). */
   .liquid-stage.merging{
     filter: url(#goo);
   }
@@ -173,9 +181,11 @@
   }
   .ghost-tile{
     position:absolute;
-    background: var(--tile);
+    background: var(--tile-idle);
     border-radius: var(--radius); /* same rounding as a real tile — never a circle */
   }
+
+  .ghost-tile.dark{ background: var(--tile); }
 
   /* quick "settle" wobble once a tile finishes growing/moving into place */
   @keyframes tileWobble{
@@ -192,11 +202,13 @@
 
 <script>
 (function(){
-  const ROWS = 3;
-  const COLS = 3;
+  const ROWS = 8;
+  const COLS = 8;
   const DOUBLE_MS = 350; // max gap between clicks to count as a "double-click drag"
-  const UNIT = 200; // must match --unit
-  const GAP  = 52;  // must match --gap
+  const DESIGN_TOTAL = 808;  // full board width/height at 1:1 scale (px)
+  const GAP  = 20;           // gap and outer margin at 1:1 scale (px)
+  const UNIT = (DESIGN_TOTAL - (COLS + 1) * GAP) / COLS; // ~78.5px per tile
+  const MAX_ANIM_TILES = 150; // bigger changes skip the liquid animation (keeps it fast)
 
   const board = document.getElementById('board');
   const gridLines = document.getElementById('grid-lines');
@@ -256,20 +268,32 @@
     }
   }
 
+  let tileByIdx = [];   // idx -> element
+  let tileByPos = {};   // "r,c" -> element (top-left slot of each tile)
+
   function render(){
     board.innerHTML = '';
+    tileByIdx = [];
+    tileByPos = {};
+    const frag = document.createDocumentFragment();
     groups.forEach((g, i)=>{
       const el = document.createElement('div');
-      el.className = 'tile';
+      el.className = 'tile' + ((g.rs > 1 || g.cs > 1) ? ' merged' : '');
       el.style.gridRow    = (g.r + 1) + ' / span ' + g.rs;
       el.style.gridColumn = (g.c + 1) + ' / span ' + g.cs;
       el.dataset.idx = i;
-      el.dataset.r = g.r;
-      el.dataset.c = g.c;
-      el.addEventListener('pointerdown', onDown);
-      board.appendChild(el);
+      tileByIdx[i] = el;
+      tileByPos[g.r + ',' + g.c] = el;
+      frag.appendChild(el);
     });
+    board.appendChild(frag);
   }
+
+  // one listener for all 4096 tiles (much lighter than one each)
+  board.addEventListener('pointerdown', (e)=>{
+    const tileEl = e.target.closest ? e.target.closest('.tile') : null;
+    if(tileEl) onDown(e, tileEl);
+  });
 
   // ---- liquid-metal merge/split animation ----
 
@@ -283,9 +307,9 @@
     return { left: r.left - b.left, top: r.top - b.top, width: r.width, height: r.height };
   }
 
-  function spawnGhost(rect){
+  function spawnGhost(rect, dark){
     const g = document.createElement('div');
-    g.className = 'ghost-tile';
+    g.className = 'ghost-tile' + (dark ? ' dark' : '');
     g.style.left   = rect.left   + 'px';
     g.style.top    = rect.top    + 'px';
     g.style.width  = rect.width  + 'px';
@@ -352,7 +376,7 @@
       // tile's center while shrinking away and fading — a ghost clone
       // does this (the real old tile is already gone from the DOM)
       touchedInfo.forEach(info=>{
-        const ghost = spawnGhost(info.rect);
+        const ghost = spawnGhost(info.rect, info.rs > 1 || info.cs > 1);
         const toStub = {
           left: cx - info.rect.width * 0.1,
           top:  cy - info.rect.height * 0.1,
@@ -393,7 +417,7 @@
       touchedInfo.forEach(info=>{
         for(let rr = info.r; rr < info.r + info.rs; rr++){
           for(let cc = info.c; cc < info.c + info.cs; cc++){
-            const el = board.querySelector('.tile[data-r="' + rr + '"][data-c="' + cc + '"]');
+            const el = tileByPos[rr + ',' + cc];
             if(el) flipMove(el, info.rect, ()=> settleWobble(el));
           }
         }
@@ -407,10 +431,10 @@
   // the gap always shrinks in the same proportion as the tiles — this is
   // what keeps the squares "filling the space" at any screen size instead
   // of a fixed-size gap dominating once tiles get small.
-  const DESIGN_UNIT   = 200; // design-time tile size (px)
-  const DESIGN_GAP    = 52;  // design-time gap (px)
-  const DESIGN_RADIUS = 30;  // design-time corner radius (px)
-  const DESIGN_TOTAL  = 3 * DESIGN_UNIT + 4 * DESIGN_GAP; // full board width at 1:1 scale
+  const DESIGN_UNIT   = UNIT; // design-time tile size (px)
+  const DESIGN_GAP    = GAP;  // design-time gap (px)
+  const DESIGN_RADIUS = 12;  // design-time corner radius (px)
+  const DESIGN_LINE   = 2;   // design-time red line thickness (px)
 
   function updateScale(){
     const wrap = board.parentElement.parentElement; // .board-wrap
@@ -422,6 +446,7 @@
     root.setProperty('--unit',   (DESIGN_UNIT   * scale) + 'px');
     root.setProperty('--gap',    (DESIGN_GAP    * scale) + 'px');
     root.setProperty('--radius', (DESIGN_RADIUS * scale) + 'px');
+    root.setProperty('--line-w', Math.max(1, DESIGN_LINE * scale) + 'px');
   }
 
   let resizeTimer = null;
@@ -441,7 +466,7 @@
     touched.add(parseInt(tileEl.dataset.idx, 10));
   }
 
-  function onDown(e){
+  function onDown(e, tileEl){
     e.preventDefault();
     const now = performance.now();
     mode = (now - lastDownAt < DOUBLE_MS) ? 'split' : 'merge';
@@ -449,7 +474,7 @@
 
     dragging = true;
     touched = new Set();
-    addTouched(e.currentTarget);
+    addTouched(tileEl);
 
     document.addEventListener('pointermove', onMove);
     document.addEventListener('pointerup', onUp, { once: true });
@@ -485,11 +510,17 @@
 
     // capture each touched tile's current on-screen rect BEFORE mutating
     // `groups` — the liquid animation needs these as its "from" positions.
-    const touchedInfo = Array.from(touched).map(i=>{
+    // very large changes (hundreds of tiles) skip the liquid animation —
+    // animating thousands of tiles at once would make the page stutter.
+    let animTiles = touched.size;
+    if(mode === 'split') animTiles = touchedGroups.reduce((n, g) => n + g.rs * g.cs, 0);
+    const animate = animTiles <= MAX_ANIM_TILES;
+
+    const touchedInfo = animate ? Array.from(touched).map(i=>{
       const g = groups[i];
-      const el = board.querySelector('.tile[data-idx="' + i + '"]');
+      const el = tileByIdx[i];
       return { r: g.r, c: g.c, rs: g.rs, cs: g.cs, rect: rectRelativeToBoard(el) };
-    });
+    }) : [];
 
     if(mode === 'split'){
       const toDissolve = Array.from(touched).map(i => groups[i]);
@@ -519,7 +550,7 @@
     }
 
     render();
-    runTransition(mode, touchedInfo);
+    if(animate) runTransition(mode, touchedInfo);
   }
 
   initGroups();
@@ -531,6 +562,6 @@
   // a normal window 'resize' event
   if(window.ResizeObserver){
     new ResizeObserver(()=> updateScale()).observe(document.body);
-  } 
+  }
 })();
 </script>
